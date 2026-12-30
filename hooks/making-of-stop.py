@@ -6,6 +6,9 @@ write to that project's MAKING-OF.md, it blocks the stop once and tells Claude t
 an entry (or to say in one line why none is needed). It blocks again only if more changes
 follow, so a turn that already answered is never nagged twice.
 
+It also looks for passwords and keys in the making-of files the session wrote to
+(secret_scan.py), and blocks once for each it finds, naming the line and never the value.
+
 Usage in settings.json (user level, so it covers sessions started in any sub-folder):
 
     "hooks": {"Stop": [{"hooks": [{"type": "command",
@@ -25,6 +28,7 @@ How it decides
   (rm, the source of an mv) and git commits and merges are read from the command.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -57,6 +61,7 @@ GIT_RECORD = {"commit", "merge", "cherry-pick", "revert", "am"}
 # These rewrite files with work that already exists somewhere, so what they touch is no change.
 GIT_SYNC = {"checkout", "switch", "pull", "worktree", "clone", "reset", "rebase", "stash",
             "restore", "merge", "cherry-pick", "revert", "am", "init"}
+HERE = os.path.dirname(os.path.realpath(__file__))
 DEBUG = bool(os.environ.get("MAKING_OF_DEBUG"))  # show errors instead of staying quiet
 LONGEST = 4096      # characters in a path
 SLACK = 0.05        # seconds; file clocks run a little behind
@@ -72,6 +77,17 @@ REASON = (
     "wrong, with receipts. If the change was trivial (a typo, formatting, a "
     "path fix) or the work is a read-only answer, reply with one line starting "
     "'No making-of entry:' and the reason instead. Do not invent wrong turns."
+)
+
+SECRET_REASON = (
+    "MAKING-OF secret check: these lines look like they hold a password or key:\n{lines}\n"
+    "A making-of often ends up public. Unless you already know that a line is harmless, take the "
+    "value out without opening the file, so it isn't copied into this conversation:\n"
+    "python3 \"{tool}\" --redact FILE LINE\n"
+    "(This is the one exception to never editing an entry.) Then check whether it was already "
+    "committed or pushed, and tell the user what kind of secret it was so they can replace it. "
+    "If a line is harmless, say so; adding <!-- not-a-secret --> to it stops the question in "
+    "later sessions. Never repeat the value."
 )
 
 
@@ -346,7 +362,7 @@ class Session:
             return
         cmd = Command(text, cwd)
         find, covers = self.projects.find, self.projects.covers
-        changes, entries, recorded = {}, set(), []
+        changes, entries, recorded = {}, {}, []
 
         synced = [repo_top(f) for verb, f, _ in cmd.git if verb in GIT_SYNC]
         folders = {find(p) for p in set(cmd.places) if covers(p)}
@@ -359,18 +375,18 @@ class Session:
                 if self.by_git(path, synced):
                     continue
                 if is_making_of(path):
-                    entries.add(project)
+                    entries[path] = project
                 else:
                     changes.setdefault(project, path)
         if not failed and WRITES.search(text):
-            entries |= {find(p)[0] for p in cmd.places if covers(p) and self.overwritten(p, end)}
+            entries.update({p: find(p)[0] for p in cmd.places if covers(p) and self.overwritten(p, end)})
         for path in cmd.gone:
             if covers(path) and not generated(path) and self.removed(path, start):
                 changes.setdefault(find(path)[0], path)
         for path in cmd.moved:
             if covers(path) and os.path.lexists(path):
                 if is_making_of(path):
-                    entries.add(find(path)[0])
+                    entries[path] = find(path)[0]
                 else:
                     changes.setdefault(find(path)[0], path)
 
@@ -387,7 +403,7 @@ class Session:
             recorded.append((project, folder))
 
         events = [("change", p, w) for p, w in changes.items()]
-        events += [("entry", p, "") for p in sorted(entries)]
+        events += [("entry", p, w) for w, p in sorted(entries.items())]
         events += [("git", p, w) for p, w in recorded]
         if self.cut_short.isdisjoint(f for _, f in folders) or self.tries.get(call, 0) >= TRIES:
             self.seen[call] = events
@@ -480,6 +496,32 @@ def parse_command(command):
     return script, roots, True
 
 
+def secrets(session, told):
+    """New findings in the making-of files this session wrote to: ["path, line 3: AWS access key"]."""
+    files = {w for kind, _, w in session.events if kind == "entry" and w}
+    if not files:
+        return []
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, HERE)
+    import secret_scan
+    lines = []
+    for path in sorted(files):
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                found = secret_scan.scan(f.read())
+        except OSError:
+            continue
+        for number, kind, value in found:
+            # Four characters of a hash: enough to know it again, useless for guessing it.
+            key = f"{path} {kind} " + hashlib.sha256(value.encode()).hexdigest()[:4]
+            if key not in told:
+                told.append(key)
+                lines.append(f"{path}, line {number}: {kind}")
+    return lines
+
+
 def settings_file():
     return os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"),
                         "settings.json")
@@ -509,8 +551,6 @@ def main():
         # Claude Code joins the values of a list option with commas.
         folders = os.environ.get("CLAUDE_PLUGIN_OPTION_FOLDERS", "").split(",")
         args.root += [f.strip() for f in folders if f.strip()]
-    if data.get("stop_hook_active"):
-        return  # we already blocked once this turn; let it finish
     transcript = data.get("transcript_path")
     if not transcript or not os.path.exists(transcript):
         return
@@ -541,17 +581,32 @@ def main():
             if DEBUG:
                 raise
 
-    pending = unrecorded(session.events)
     told = state.get("told", {})  # project -> position of the last change we blocked on
-    new = {p: v for p, v in pending.items() if v[0] > told.get(p, -1)}
-    told.update({p: v[0] for p, v in new.items()})
+    new = {}
+    if not data.get("stop_hook_active"):  # else we already blocked this turn; don't ask twice
+        pending = unrecorded(session.events)
+        new = {p: v for p, v in pending.items() if v[0] > told.get(p, -1)}
+        told.update({p: v[0] for p, v in new.items()})
+    # Always, because the entry is usually written in answer to the block.
+    warned, leaks = state.get("warned", []), []
+    try:
+        leaks = secrets(session, warned)
+    except Exception:  # the other check still counts
+        if DEBUG:
+            raise
     with open(f"{state_file}.{os.getpid()}", "w", encoding="utf-8") as f:
-        json.dump({"seen": session.seen, "tries": session.tries, "told": told}, f)
+        json.dump({"seen": session.seen, "tries": session.tries, "told": told, "warned": warned}, f)
     os.replace(f.name, state_file)
 
+    reasons = []
+    if leaks:
+        reasons.append(SECRET_REASON.format(
+            lines="\n".join(leaks), tool=os.path.join(HERE, "secret_scan.py")))
     if new:
         lines = "\n".join(f"{p}\n  (for example {w})" for p, (_, w) in sorted(new.items()))
-        print(json.dumps({"decision": "block", "reason": REASON.format(projects=lines)}))
+        reasons.append(REASON.format(projects=lines))
+    if reasons:
+        print(json.dumps({"decision": "block", "reason": "\n\n".join(reasons)}))
 
 
 if __name__ == "__main__":

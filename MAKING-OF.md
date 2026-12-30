@@ -301,3 +301,47 @@ Not done: the secret guard. The README says plainly that nothing checks for secr
 Nothing committed or pushed.
 
 **Pushed, same evening.** Davin approved the commit and the push to `main`.
+
+## Session 8 — 30 Dec 2026: the secret check (T-104, last part)
+
+**Pushed first:** the plugin, as `278b95c`. Installing it from GitHub, signed out and in an empty
+profile, worked with the two commands in the README, and the installed files equal the repo. A
+made-up repository name failed, as it should. That closes the untested item in session 7.
+
+**Decided:**
+- The Stop hook searches the making-of files a session wrote to (`hooks/secret_scan.py`), and
+  blocks once per finding with the line and the kind, never the value.
+- It also runs when the hook has already blocked once in the turn. Most entries are written in
+  answer to that block, so skipping it there would have missed the usual case.
+- After the write, not before: only then does it see what a script wrote. The cost is that a
+  secret committed in the same turn is already in the history. The README says so.
+- `--redact` takes the value out without anyone opening the file.
+- Shapes of known keys, plus values written after words like "password". It doesn't try to
+  understand sentences.
+
+**Tested.** 108 tests. On all 5,826 markdown files in the workspace: 3 hits, all placeholders in two
+app READMEs; none in any making-of. In a real session a script wrote a made-up GitHub token into
+an entry: Claude was stopped once, ran the redact command, and the token was in neither the file nor
+the transcript afterwards. **Not tested:** real keys of each service (every example is
+made up from the published shape), macOS, Windows.
+
+**Wrong turns.**
+- **"No findings in 7 MB of making-ofs" proved nothing at first.** It was only worth something after
+  planted keys of every kind were found. Two kinds of password (digits only, three words)
+  were not, and the rule was loosened.
+- **WRONG THEORY: telling Claude to take the secret out is enough.** A Codex review (one pass,
+  8 findings, 7 fixed) pointed out that opening the file and editing the line copies the secret
+  into the transcript. Hence `--redact`.
+- The scanner counted line numbers from the top of the file for every candidate: 18.8 s on 1 MB of
+  "password: required", past the hook's 10-second limit, which would have silenced the older
+  reminder too.
+- Two different SSH keys looked the same, because only the first line was compared and it holds the
+  same header in each. The random test keys hid that.
+- Markdown hid keys: `_ghp_…_` in italics, a quoted private key, a password in a table cell.
+- Left alone: a secret in a folder's name would show in the message.
+- Testing the fix for a making-of replaced by a pipe hung the test run until it was
+  stopped after ten minutes, because that test had no time limit. It has one now.
+
+Live on ai-workers. Not committed or pushed.
+
+**Pushed, same day,** on Davin's go-ahead.

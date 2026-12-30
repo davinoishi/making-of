@@ -47,7 +47,9 @@ your temp folder. If the script fails, your session
 carries on.
 
 **Private by default? No.** A making-of is a file in your repository. If the repository is
-public, so is the file. The rule tells Claude to keep secrets out of it, but nothing checks.
+public, so is the file. The rule tells Claude to keep secrets out, and the hook
+[checks for them](#the-secret-check), but it can't catch them all. Read an entry before you
+push it.
 
 ## What's in the kit
 
@@ -56,6 +58,7 @@ public, so is the file. The rule tells Claude to keep secrets out of it, but not
 | [The rule](templates/rule.md) | A `CLAUDE.md` section: when to write an entry, and what a good one holds |
 | [The first file](templates/seed.md) | A header to start from. An empty convention gets ignored; a file with a shape gets added to |
 | [The Stop hook](hooks/making-of-stop.py) | Asks for the entry when a session forgot it |
+| [The secret check](hooks/secret_scan.py) | Stops the turn when an entry seems to hold a password or key |
 | `/making-of:start` | Puts the first two in place |
 | `/making-of:lessons-sweep` | Reads all your making-ofs together, finds lessons learned three times or more, and proposes rules |
 
@@ -140,6 +143,25 @@ generated folders (`node_modules`, `dist`, `build`, caches); `.claude/` and `.gi
 **What it can't see:** changes made by subagents, by a background command after the turn has
 ended, or by a script that writes to a project its command doesn't name. If two sessions
 work in one project at the same moment, one can be asked about the other's change.
+
+## The secret check
+
+At the end of a turn the hook also searches the making-of files the session wrote to for
+things shaped like a secret: keys from about twenty services, private keys, passwords in URLs,
+and values written after words like "password" or "token". If it finds one, Claude is told the
+line and the kind, never the value, and given a command that takes the value out without
+showing it. It asks once per finding, and Claude tells you what to replace.
+
+It runs after the file is written, so a secret that was committed in the same turn is already
+in your git history: replace the secret, don't just delete the line. A password in an ordinary
+sentence gets through. If a line is harmless, `<!-- not-a-secret -->` on it stops the question.
+
+To check files yourself, or before a commit:
+
+```bash
+python3 hooks/secret_scan.py path/to/MAKING-OF.md   # exits 1 if it finds something
+python3 hooks/secret_scan.py --redact path/to/MAKING-OF.md   # takes out what it finds
+```
 
 ## Reading them back
 

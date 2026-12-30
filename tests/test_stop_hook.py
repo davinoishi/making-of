@@ -81,7 +81,7 @@ class HookCase(unittest.TestCase):
         cmd = [sys.executable, "-B", hook, *args]
         for r in [self.root] if roots is None else roots:
             cmd += ["--root", r]
-        r = subprocess.run(cmd, env={**self.env, **env}, capture_output=True, text=True, input=json.dumps(
+        r = subprocess.run(cmd, env={**self.env, **env}, capture_output=True, text=True, timeout=20, input=json.dumps(
             {"session_id": "s", "transcript_path": self.transcript, "cwd": self.root,
              "stop_hook_active": active}))
         self.assertEqual(r.returncode, 0)
@@ -304,6 +304,7 @@ class Shell(HookCase):
         slow = os.path.join(self.base, "slow.py")
         with open(slow, "w") as f:
             f.write(source.replace("WALK_SECONDS = 5.0", "WALK_SECONDS = -1.0"))
+        shutil.copy(os.path.join(os.path.dirname(HOOK), "secret_scan.py"), self.base)
         self.quiet(hook=slow)
         self.blocked("one")
 
@@ -453,6 +454,83 @@ class Git(HookCase):
         self.quiet()
 
 
+class Secrets(HookCase):
+    KEY = "gh" + "p_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"  # made up; split so scanners stay calm
+
+    def entry(self, text, p="one/MAKING-OF.md"):
+        start = time.time()
+        self.put(p, text)
+        self.log("Edit", {"file_path": self.path(p)}, start, time.time(), self.root)
+        time.sleep(GAP)
+
+    def leak(self, **kw):
+        reason = self.stop(**kw)
+        self.assertIsNotNone(reason, "expected a block")
+        self.assertIn("secret check", reason)
+        self.assertNotIn(self.KEY[4:], reason)
+        return reason
+
+    def test_blocks_once_and_names_the_line_not_the_value(self):
+        self.entry(f"used {self.KEY} for the push\n")
+        self.assertIn(self.path("one/MAKING-OF.md") + ", line 2: GitHub token", self.leak())
+        self.quiet()
+        for folder, _, names in os.walk(self.state):
+            for n in names:
+                with open(os.path.join(folder, n)) as f:
+                    self.assertNotIn(self.KEY[4:], f.read())
+
+    def test_entry_written_in_answer_to_the_reminder(self):
+        self.edit("one/a.txt")
+        self.blocked("one")
+        self.entry(f"used {self.KEY}\n")
+        self.leak(active=True)
+        self.quiet(active=True)
+
+    def test_entry_written_by_a_command(self):
+        self.bash(f"echo 'used {self.KEY}' >> one/MAKING-OF.md")
+        self.leak()
+
+    def test_a_second_secret_is_reported_too(self):
+        self.entry(f"used {self.KEY}\n")
+        self.leak()
+        self.entry(f"then {self.KEY[:-6]}Qw8eR2\n")
+        self.assertIn("line 3", self.leak())
+
+    def test_marked_line(self):
+        self.entry(f"used {self.KEY} <!-- not-a-secret -->\n")
+        self.quiet()
+
+    def test_files_the_session_did_not_write(self):
+        self.put("two/making-of.md", self.KEY + "\n")
+        self.entry("nothing here\n")
+        self.quiet()
+
+    def test_taking_it_out_as_told(self):
+        self.entry(f"used {self.KEY}\n")
+        command = next(ln for ln in self.leak().split("\n") if "--redact" in ln)
+        self.bash(command.replace("FILE LINE", f"'{self.path('one/MAKING-OF.md')}' 2"))
+        self.quiet()
+        with open(self.path("one/MAKING-OF.md")) as f:
+            self.assertNotIn(self.KEY[4:], f.read())
+
+    def test_a_making_of_that_became_a_pipe(self):
+        self.entry("fine\n")
+        os.remove(self.path("one/MAKING-OF.md"))
+        os.mkfifo(self.path("one/MAKING-OF.md"))
+        start = time.time()
+        self.quiet()
+        self.assertLess(time.time() - start, 3)
+
+    def test_only_making_of_files_are_searched(self):
+        self.entry(f"{self.KEY}\n", "one/a.txt")
+        self.assertNotIn("secret check", self.stop())
+
+    def test_both_reasons_together(self):
+        self.entry(f"used {self.KEY}\n")
+        self.edit("one/a.txt")
+        self.assertIn("this session changed files", self.leak())
+
+
 class Plugin(HookCase):
     """The way hooks/hooks.json runs it: --plugin, and folders from the environment."""
 
@@ -465,6 +543,7 @@ class Plugin(HookCase):
         self.hook = os.path.join(self.base, "hook.py")
         with open(self.hook, "w") as f:
             f.write(source.replace(line, "TEMP = ()"))
+        shutil.copy(os.path.join(os.path.dirname(HOOK), "secret_scan.py"), self.base)
         self.config = os.path.join(self.base, "config")
         os.makedirs(self.config)
         os.remove(self.path("MAKING-OF.md"))
