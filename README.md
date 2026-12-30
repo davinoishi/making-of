@@ -32,6 +32,14 @@ Then, in a project:
 That adds the rule to the project's `CLAUDE.md` and creates its first `MAKING-OF.md`. Work as
 usual from there.
 
+To get a newer version later, run both of these in a shell, in this order. The second alone can
+say you're up to date when you aren't:
+
+```bash
+claude plugin marketplace update making-of
+claude plugin update making-of@making-of
+```
+
 **What you'll notice.** When a turn changed files and wrote no entry, Claude is stopped once
 and asked for it. It writes the entry, or says in one line why none is needed ("No making-of
 entry: fixed a typo"). It's asked again only if more files change.

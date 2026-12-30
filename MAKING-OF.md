@@ -345,3 +345,8 @@ made up from the published shape), macOS, Windows.
 Live on ai-workers. Not committed or pushed.
 
 **Pushed, same day,** on Davin's go-ahead.
+
+**Checked after the push (`d4b3c67`).** A throwaway profile that had `278b95c` installed from GitHub:
+`claude plugin update` alone answered "already at the latest version (278b95cd107a)", which was
+wrong. After `claude plugin marketplace update making-of` the same command moved it to
+`d4b3c67cf26a`, equal to the repo. The README now gives both commands, pushed on Davin's go-ahead.
