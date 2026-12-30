@@ -192,3 +192,64 @@ Not done: nothing committed or pushed.
 **Committed and pushed, same day.** On Davin's go-ahead: `c522422` on `main` (5 files, +921/−2),
 pushed to `davinoishi/making-of`; `git ls-remote origin refs/heads/main` returns the same SHA.
 This line is the only change after that commit.
+
+## Session 6 — 29 Dec 2026: the hook learns whose change it is (T-104)
+
+A review on 13 Nov had measured four gaps in the Stop hook: edits under `.claude/worktrees/`
+ignored, one entry clearing every project, `mv`/`cp`/`rm` and generator scripts unseen, and
+`git merge` and `git -C` missed or credited to the wrong folder. The review itself, with its
+eight-case probe, was not on this machine, so the tests were written from the task's one-line
+summary of the gaps, not from the probe.
+
+**WRONG THEORY: "most edits go through the Edit and Write tools anyway".** That comment
+justified the narrow shell pattern since session 2. Counted over the main sessions kept on ai-workers:
+2,896 Bash calls, 84 Write, 7 Edit; 471 of the Bash calls were Python here-documents that
+write files. 215 of the 685 changes the old hook saw were credited to the bare workspace
+root, because it used the session's folder, not the file's.
+
+**Decided: look at the disk, not at the command.** Every tool call and its result carry a
+time in the transcript. The hook lists the files that changed between the two, in the
+projects the command names or ran in. One mechanism covers `cp`, `sed`, redirects and
+scripts; only `rm`, `mv` and git are still read from the text. Results are saved per command
+at each stop, because a later write by another session erases the evidence.
+
+**Decided:** entries clear one project; the nearest folder with a making-of owns a file;
+commits and merges count only when the session shows nothing else for that repository, so
+entry-then-commit no longer blocks. Kept on purpose after review: an entry and a change in the
+same command count as recorded, in either order.
+
+**Tested.** `tests/`, the first ones in this repo: 68, on real folders with commands really run. The
+old hook failed 29 of the first 49 (some only because the message format changed). 21 bugs were
+planted at the end; 19 were caught, the two misses were weak tests, now fixed and both caught.
+Replay over 81 real sessions: 19 flagged against 20 for the old hook, slowest 0.78 s on a
+40 MB transcript. Of the 28 project flags in that replay, 9 were the replay's own artefact (a
+later session had written to the same making-of) and 19 were changes with no later entry.
+
+**Wrong turns.**
+- The first version passed all its tests at the first run and still had three ways to go silent
+  for a whole session. A Codex review (read-only, one pass, 10 findings) found them: a regex
+  that took over 11 s on a 100 KB line, `git -C` with no operand raising an error that hid
+  every later change, and a search that ran out of time being saved as "nothing changed".
+  All fixed, with tests. Swallowing every error is what made them invisible: set
+  `MAKING_OF_DEBUG=1` to see them, as the tests now do.
+- The tests checked the hook's message but not that it said `"decision": "block"`. An
+  "approve" would have passed.
+- The first replay flagged 32 sessions, and most of the excess was lost evidence, not lost
+  entries. The same can happen live when two sessions write to one making-of within minutes;
+  the hook now falls back to the command's text in that case.
+- An `rm` was first judged by "is the file absent and did the command succeed". `rm a && false`
+  and `rm -f missing` both came out wrong. It now asks whether the folder changed.
+
+**The moved checkout, tested in part.** With the file gone, `python3` exits 2, which for a Stop
+hook would normally block. By the hooks documentation (read today, not tried in a live
+session) Claude Code treats "can't open" on Stop as a non-blocking error, so nothing loops: the
+check just stops. The real defect was next to it: `install-hook.py` saw the dead path and said
+"Already installed". It now repairs the path and keeps the `--root` folders.
+
+Live on ai-workers since this session; the installed command run on this session's own
+transcript named `apps/making-of` and nothing else. Not done: licence, plugin, README for a
+stranger, secret guard. Nothing committed.
+
+**Licence and push, same evening.** Davin chose MIT and approved the push and merge. `LICENSE`
+added, with a line in the README. This closes "licence" and "nothing committed" above; the
+plugin, the README for a stranger and the secret guard are still open.

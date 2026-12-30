@@ -89,10 +89,10 @@ Pick one per project and keep it. A project that already has a shape keeps its s
 ## 3. The Stop hook
 
 [`hooks/making-of-stop.py`](hooks/making-of-stop.py). At the end of each turn it reads the
-session transcript. If files were changed after the session's last `MAKING-OF.md` write,
-it blocks the stop once and tells Claude to append an entry, or to say in one line why
-none is needed. It blocks again only if more changes follow, and it never fails a
-session: any error exits 0.
+session transcript. If a project's files were changed after the session's last write to
+that project's `MAKING-OF.md`, it blocks the stop once, names the projects, and tells
+Claude to append an entry, or to say in one line why none is needed. It blocks again only
+if more changes follow, and it never fails a session: any error exits 0.
 
 **Install it with one command** (keeps your existing settings, backs the file up first,
 and does nothing if the hook is already there):
@@ -100,6 +100,10 @@ and does nothing if the hook is already there):
 ```bash
 python3 hooks/install-hook.py --root ~/path/to/projects
 ```
+
+**Moved this folder?** Run the same command again from its new place. Until then the hook's
+file can't be found and nothing is checked; Claude Code only reports a hook error. The
+installer repairs the path and keeps your `--root` folders.
 
 It goes in `~/.claude/settings.json`, at user level, so it covers sessions started in any
 sub-folder; project settings files are not read from parent folders. By hand, the entry is:
@@ -125,10 +129,29 @@ sub-folder; project settings files are not read from parent folders. By hand, th
 Merge it into any `hooks` you already have rather than replacing them. `--root` limits it
 to changes under one folder; repeat it for several, or leave it off to apply everywhere.
 
-What counts as a change: the Edit, Write, MultiEdit and NotebookEdit tools, plus Bash
-commands that run `git commit`, `sed -i`, `tee`, or redirect into a file. Paths under
-`.claude/`, `.git/` and temp folders are ignored. Writing any file named `MAKING-OF.md`
-(any case) counts as the entry.
+**Whose change it is.** A file belongs to the nearest folder above it that has a
+`MAKING-OF.md`, and an entry clears that project only. Files in a git worktree under
+`.claude/worktrees/` belong to the checkout the worktree came from, and an entry in either
+copy counts.
+
+**What counts as a change:**
+
+- Files written with Edit, Write, MultiEdit and NotebookEdit.
+- Files that a shell command changed. The command's text can't tell you what
+  `python3 generate.py` wrote, so the hook looks at the disk: which files changed while the
+  command ran, in the projects it names or ran in. That covers `cp`, `sed`, redirects and
+  scripts.
+- Files removed with `rm` or moved away with `mv`.
+- `git commit`, `merge`, `cherry-pick`, `revert` and `am`, credited to the repository they ran
+  in (`git -C` included), when the session shows no other change or entry there and they
+  don't bring a making-of entry along.
+
+**What doesn't:** files that `git checkout`, `pull`, `worktree add` and the like put in place;
+generated folders (`node_modules`, `dist`, `build`, caches); `.claude/` and `.git/`.
+
+**What it can't see:** changes made by subagents, by a background command after the turn has
+ended, or by a script that writes to a project its command doesn't name. If two sessions
+work in one project at the same moment, one can be asked about the other's change.
 
 **Why not just echo a reminder?** The first version of this README suggested a Stop hook
 that echoes a reminder. That does nothing: a Stop hook's ordinary output is never shown to
@@ -140,6 +163,9 @@ Test it without a session:
 ```bash
 echo '{"session_id":"t","transcript_path":"/path/to/a/transcript.jsonl","stop_hook_active":false}' | python3 hooks/making-of-stop.py --root ~/path/to/projects
 ```
+
+Run its tests with `python3 -B -m unittest discover -s tests`. To see an error the hook would
+otherwise swallow, set `MAKING_OF_DEBUG=1`.
 
 ## 4. Reading them back: the lessons digest
 
@@ -212,3 +238,7 @@ For a kickoff prompt, if someone won't set up CLAUDE.md: "Create a MAKING-OF.md 
 a dated session entry to it at the end of every session. Record the wrong turns and
 disproved theories with receipts, not just the final answer, and never rewrite earlier
 entries."
+
+## Licence
+
+[MIT](LICENSE).

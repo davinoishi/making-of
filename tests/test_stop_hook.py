@@ -1,0 +1,453 @@
+"""Tests for hooks/making-of-stop.py. Standard library only:
+
+    python3 -B -m unittest discover -s tests
+
+Each test builds a real folder and a synthetic transcript. Shell commands are really
+run, because the hook looks for what they changed on disk.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HOOK = os.environ.get("MAKING_OF_HOOK") or os.path.join(HERE, "..", "hooks", "making-of-stop.py")
+GAP = 0.12  # longer than the hook's slack around a command's start
+
+
+def iso(t):
+    return datetime.fromtimestamp(t, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+class HookCase(unittest.TestCase):
+    def setUp(self):
+        self.base = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.root = os.path.join(self.base, "projects")
+        self.transcript = os.path.join(self.base, "t.jsonl")
+        self.state = os.path.join(self.base, "state")
+        os.makedirs(self.state)
+        self.n = 0
+        self.env = dict(os.environ, MAKING_OF_DEBUG="1", TMPDIR=self.state, GIT_CONFIG_GLOBAL="/dev/null",
+                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
+                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+        for p in ("MAKING-OF.md", "one/MAKING-OF.md", "one/a.txt", "two/making-of.md", "two/b.txt"):
+            self.put(p)
+        open(self.transcript, "w").close()
+        time.sleep(GAP)
+
+    def path(self, p=""):
+        return os.path.join(self.root, p) if p else self.root
+
+    def put(self, p, text="x\n"):
+        os.makedirs(os.path.dirname(self.path(p)), exist_ok=True)
+        with open(self.path(p), "a") as f:
+            f.write(text)
+
+    def log(self, name, inp, start, end, cwd, error=False):
+        self.n += 1
+        tid = f"toolu_{self.n}"
+        rows = [
+            {"type": "assistant", "cwd": cwd, "timestamp": iso(start), "message": {"content": [
+                {"type": "tool_use", "id": tid, "name": name, "input": inp}]}},
+            {"type": "user", "cwd": cwd, "timestamp": iso(end), "message": {"content": [
+                {"type": "tool_result", "tool_use_id": tid, "is_error": error}]}},
+        ]
+        with open(self.transcript, "a") as f:
+            f.writelines(json.dumps(r) + "\n" for r in rows)
+
+    def edit(self, p, error=False):
+        start = time.time()
+        if not error:
+            self.put(p)
+        self.log("Edit", {"file_path": self.path(p)}, start, time.time(), self.root, error)
+        time.sleep(GAP)
+
+    def bash(self, cmd, cwd="", ok=True):
+        start = time.time()
+        r = subprocess.run(["bash", "-c", cmd], cwd=self.path(cwd), env=self.env,
+                           capture_output=True, text=True)
+        if ok:
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.log("Bash", {"command": cmd}, start, time.time(), self.path(cwd), r.returncode != 0)
+        time.sleep(GAP)
+
+    def stop(self, active=False, roots=None, hook=HOOK):
+        cmd = [sys.executable, "-B", hook]
+        for r in [self.root] if roots is None else roots:
+            cmd += ["--root", r]
+        r = subprocess.run(cmd, env=self.env, capture_output=True, text=True, input=json.dumps(
+            {"session_id": "s", "transcript_path": self.transcript, "cwd": self.root,
+             "stop_hook_active": active}))
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stderr, "")
+        if not r.stdout:
+            return None
+        self.assertEqual(json.loads(r.stdout)["decision"], "block")
+        return json.loads(r.stdout)["reason"]
+
+    def blocked(self, *projects, **kw):
+        reason = self.stop(**kw)
+        self.assertIsNotNone(reason, "expected a block")
+        for p in projects:
+            self.assertIn(self.path(p), reason.split("\n"), reason)
+        for p in {"", "one", "two"} - set(projects):
+            self.assertNotIn(self.path(p), reason.split("\n"), reason)
+
+    def quiet(self, **kw):
+        self.assertIsNone(self.stop(**kw))
+
+    def repo(self, p):
+        self.bash("git init -q -b main . && git add -A && git commit -qm start", p)
+        open(self.transcript, "w").close()
+
+
+class Basics(HookCase):
+    def test_nothing_changed(self):
+        self.bash("ls; cat one/a.txt 2>/dev/null; echo hi 2>&1")
+        self.quiet()
+
+    def test_edit_blocks_once(self):
+        self.edit("one/a.txt")
+        self.blocked("one")
+        self.quiet()
+
+    def test_new_edit_after_a_block_blocks_again(self):
+        self.edit("one/a.txt")
+        self.blocked("one")
+        self.edit("one/a.txt")
+        self.blocked("one")
+
+    def test_stop_hook_active(self):
+        self.edit("one/a.txt")
+        self.quiet(active=True)
+
+    def test_edit_then_entry(self):
+        self.edit("one/a.txt")
+        self.edit("one/MAKING-OF.md")
+        self.quiet()
+
+    def test_entry_then_edit(self):
+        self.edit("one/MAKING-OF.md")
+        self.edit("one/a.txt")
+        self.blocked("one")
+
+    def test_failed_edit(self):
+        self.edit("one/a.txt", error=True)
+        self.quiet()
+
+    def test_outside_root(self):
+        self.edit("one/a.txt")
+        self.quiet(roots=[self.path("two")])
+
+    def test_no_root_does_not_walk_the_disk(self):
+        self.bash("echo /nothing /usr/share/x /etc")
+        start = time.time()
+        self.quiet(roots=[])
+        self.assertLess(time.time() - start, 1)
+
+    def test_settings_folder_is_ignored(self):
+        self.edit("one/.claude/settings.json")
+        self.quiet()
+
+    def test_garbage_input(self):
+        r = subprocess.run([sys.executable, "-B", HOOK], input="{oops", capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+    def test_state_from_the_old_version(self):
+        os.makedirs(os.path.join(self.state, "making-of-hook"))
+        with open(os.path.join(self.state, "making-of-hook", "s"), "w") as f:
+            f.write("7")
+        self.edit("one/a.txt")
+        self.blocked("one")
+
+
+class Worktrees(HookCase):
+    W = "one/.claude/worktrees/w"
+
+    def test_edit_in_worktree(self):
+        self.put(self.W + "/MAKING-OF.md")
+        self.edit(self.W + "/a.txt")
+        self.blocked("one")
+
+    def test_entry_in_worktree_or_main_checkout(self):
+        self.put(self.W + "/MAKING-OF.md")
+        self.edit(self.W + "/a.txt")
+        self.edit(self.W + "/MAKING-OF.md")
+        self.quiet()
+        self.edit(self.W + "/a.txt")
+        self.edit("one/MAKING-OF.md")
+        self.quiet()
+
+    def test_script_in_worktree(self):
+        self.put(self.W + "/a.txt")
+        time.sleep(GAP)
+        self.bash("sed -i.bak s/x/y/ a.txt", self.W)
+        self.blocked("one")
+
+    def test_worktree_settings_are_ignored(self):
+        self.edit(self.W + "/.claude/settings.json")
+        self.quiet()
+
+    def test_adding_a_worktree_is_not_a_change(self):
+        self.repo("one")
+        self.bash("git worktree add -q .claude/worktrees/n -b n", "one")
+        self.quiet()
+
+
+class PerProject(HookCase):
+    def test_entry_clears_only_its_own_project(self):
+        self.edit("one/a.txt")
+        self.edit("two/b.txt")
+        self.edit("one/MAKING-OF.md")
+        self.blocked("two")
+
+    def test_root_entry_does_not_clear_a_project(self):
+        self.edit("one/a.txt")
+        self.edit("MAKING-OF.md")
+        self.blocked("one")
+
+    def test_both_named(self):
+        self.edit("one/a.txt")
+        self.edit("two/b.txt")
+        self.blocked("one", "two")
+
+    def test_answered_project_is_not_named_again(self):
+        self.edit("one/a.txt")
+        self.blocked("one")
+        self.edit("two/b.txt")
+        self.blocked("two")
+
+    def test_folder_without_its_own_file_belongs_to_the_nearest_above(self):
+        self.edit("one/deep/er/c.txt")
+        self.edit("one/MAKING-OF.md")
+        self.quiet()
+
+    def test_new_project(self):
+        self.edit("three/c.txt")
+        self.edit("three/MAKING-OF.md")
+        self.quiet()
+
+
+class Shell(HookCase):
+    def test_cp(self):
+        self.bash("cp one/a.txt two/copied.txt")
+        self.blocked("two")
+
+    def test_cp_preserving_times(self):
+        self.bash("cp -p one/a.txt two/copied.txt")
+        self.blocked("two")
+
+    def test_mv_between_projects(self):
+        self.bash("mv one/a.txt two/")
+        self.blocked("one", "two")
+
+    def test_mv_folder(self):
+        self.put("one/d/e.txt")
+        time.sleep(GAP)
+        self.bash("mv one/d two/d 2>/dev/null")
+        self.blocked("one", "two")
+
+    def test_rm(self):
+        self.bash("rm one/a.txt")
+        self.blocked("one")
+
+    def test_rm_after_cd_and_with_variable(self):
+        self.bash('P=%s; cd "$P/two" && rm -f b.txt' % self.root)
+        self.blocked("two")
+
+    def test_rm_then_a_failure(self):
+        self.bash("rm one/a.txt && false", ok=False)
+        self.blocked("one")
+
+    def test_rm_of_nothing(self):
+        self.bash("rm -f one/missing")
+        self.quiet()
+
+    def test_rm_with_a_redirect(self):
+        self.bash("rm one/a.txt 2>/dev/null")
+        self.blocked("one")
+
+    def test_folder_named_without_a_slash_or_with_a_space(self):
+        self.put("My App/MAKING-OF.md")
+        time.sleep(GAP)
+        self.bash("cp one/a.txt two")
+        self.blocked("two")
+        self.bash('echo new > "My App/a.txt"')
+        self.blocked("My App")
+
+    def test_huge_commands_are_quick(self):
+        start = time.time()
+        for body in ("A" * 100_000, "\n" * 100_000 + "x", "open(" * 20_000, ">" * 100_000,
+                     "a/" * 50_000, "<<" * 50_000):
+            t = time.time()
+            self.log("Bash", {"command": "python3 - <<'E'\n" + body + "\nE"}, t, t, self.root)
+            self.log("Bash", {"command": body}, t, t, self.root)
+        self.edit("one/a.txt")
+        self.blocked("one")
+        self.assertLess(time.time() - start, 5)
+
+    def test_search_that_ran_out_of_time_is_tried_again(self):
+        self.bash("echo new > one/a.txt")
+        with open(HOOK) as f:
+            source = f.read()
+        self.assertIn("WALK_SECONDS = 5.0", source)
+        slow = os.path.join(self.base, "slow.py")
+        with open(slow, "w") as f:
+            f.write(source.replace("WALK_SECONDS = 5.0", "WALK_SECONDS = -1.0"))
+        self.quiet(hook=slow)
+        self.blocked("one")
+
+    def test_rm_that_failed(self):
+        self.bash("rm one/a.txt/nope", ok=False)
+        self.quiet()
+
+    def test_rm_outside(self):
+        self.put("../scratch/x")
+        self.bash("rm -r ../scratch")
+        self.quiet()
+
+    def test_python_heredoc(self):
+        self.bash("python3 - <<'E'\nopen('one/a.txt','w').write('new')\nE")
+        self.blocked("one")
+
+    def test_generator_script(self):
+        self.put("one/gen.py", "import os\nopen(os.path.join(os.path.dirname(os.path.abspath(__file__)),'o.txt'),'w').write('1')\n")
+        time.sleep(GAP)
+        self.bash("python3 -B one/gen.py")
+        self.blocked("one")
+
+    def test_reading_script_with_an_arrow_in_it(self):
+        self.bash("python3 - <<'E'\nn = 3\nprint(n > 2, open('one/a.txt').read())\nE")
+        self.quiet()
+
+    def test_writing_elsewhere(self):
+        self.bash("cat one/a.txt > ../out.txt")
+        self.quiet()
+
+    def test_entry_by_heredoc(self):
+        self.edit("one/a.txt")
+        self.bash("cat >> one/MAKING-OF.md <<'E'\n## Session 2\nE")
+        self.quiet()
+
+    def test_reading_the_making_of_is_not_an_entry(self):
+        self.edit("one/a.txt")
+        self.bash("grep x one/MAKING-OF.md > ../out.txt")
+        self.blocked("one")
+
+    def test_change_and_entry_in_one_command(self):
+        self.bash("echo 1 >> one/MAKING-OF.md; echo 1 > one/a.txt")
+        self.quiet()
+
+    def test_evidence_survives_a_later_change_by_someone_else(self):
+        self.bash("echo 1 > one/a.txt")
+        self.bash('for f in one/MAKING*; do echo 1 >> "$f"; done')  # only the disk shows this one
+        self.quiet()
+        self.put("one/MAKING-OF.md")  # another session, outside any command here
+        self.quiet()
+
+    def test_entry_followed_at_once_by_another_sessions(self):
+        self.edit("one/a.txt")
+        self.bash("printf '\\n## Session 2\\n' >> MAKING-OF.md", "one")
+        self.put("one/MAKING-OF.md")  # another session, before this one stops
+        self.quiet()
+
+    def test_reading_a_making_of_another_session_then_writes(self):
+        self.edit("one/a.txt")
+        self.bash("tail -5 one/MAKING-OF.md")
+        self.put("one/MAKING-OF.md")
+        self.blocked("one")
+
+    def test_someone_elses_change_between_commands(self):
+        self.bash("ls one")
+        self.put("one/a.txt")
+        time.sleep(GAP)
+        self.bash("ls one")
+        self.quiet()
+
+    def test_build_output_is_ignored(self):
+        self.bash("mkdir -p one/node_modules/x && echo 1 > one/node_modules/x/i.js")
+        self.quiet()
+
+    def test_clearing_a_cache(self):
+        self.put("one/__pycache__/m.pyc")
+        self.bash("rm -r one/__pycache__")
+        self.quiet()
+
+    def test_unbalanced_quote_still_checks_the_disk(self):
+        self.bash("cat > one/a.txt <<E\ndon't\nE")
+        self.blocked("one")
+
+
+class Git(HookCase):
+    def test_merge(self):
+        self.repo("one")
+        self.bash("git checkout -qb f && echo 2 > c.txt && git add -A && git commit -qm f && git checkout -q main", "one")
+        open(self.transcript, "w").close()
+        self.bash("git merge -q f", "one")
+        self.blocked("one")
+
+    def test_merge_of_recorded_work(self):
+        self.repo("one")
+        self.bash("git checkout -qb f && echo 2 >> a.txt && echo 2 >> MAKING-OF.md && git commit -qam f && git checkout -q main", "one")
+        open(self.transcript, "w").close()
+        self.edit("one/MAKING-OF.md")
+        self.bash("git checkout -q MAKING-OF.md && git merge -q f", "one")
+        self.quiet()
+
+    def test_merge_that_brings_its_own_entry(self):
+        self.repo("one")
+        self.bash("git checkout -qb f && echo 2 >> a.txt && echo 2 >> MAKING-OF.md && git commit -qam f && git checkout -q main", "one")
+        open(self.transcript, "w").close()
+        self.bash("git merge -q f", "one")
+        self.quiet()
+
+    def test_git_c_goes_to_that_repo(self):
+        self.repo("two")
+        self.put("two/b.txt")
+        time.sleep(GAP)
+        self.bash("git -C ../two commit -qam x", "one")
+        self.blocked("two")
+
+    def test_commit_after_the_entry(self):
+        self.repo("one")
+        self.edit("one/a.txt")
+        self.edit("one/MAKING-OF.md")
+        self.bash("git commit -qam x", "one")
+        self.quiet()
+
+    def test_failed_commit(self):
+        self.repo("one")
+        self.bash("git commit -qm nothing", "one", ok=False)
+        self.quiet()
+
+    def test_git_without_its_operand_does_not_hide_later_changes(self):
+        self.bash("git -C", "one", ok=False)
+        self.edit("one/a.txt")
+        self.blocked("one")
+
+    def test_switch_then_a_real_change(self):
+        self.repo("one")
+        self.bash("git switch -qc f && echo new > a.txt", "one")
+        self.blocked("one")
+
+    def test_words_in_a_commit_message(self):
+        self.repo("one")
+        self.bash("git log --grep 'git merge; rm a.txt' && echo 'git commit'", "one")
+        self.quiet()
+
+    def test_switching_branch_is_not_a_change(self):
+        self.repo("one")
+        self.bash("git checkout -qb f && git rm -q a.txt && git commit -qm f", "one")
+        open(self.transcript, "w").close()
+        self.bash("git checkout -q main", "one")
+        self.quiet()
+
+
+if __name__ == "__main__":
+    unittest.main()
