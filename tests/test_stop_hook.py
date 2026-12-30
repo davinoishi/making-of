@@ -77,11 +77,11 @@ class HookCase(unittest.TestCase):
         self.log("Bash", {"command": cmd}, start, time.time(), self.path(cwd), r.returncode != 0)
         time.sleep(GAP)
 
-    def stop(self, active=False, roots=None, hook=HOOK):
-        cmd = [sys.executable, "-B", hook]
+    def stop(self, active=False, roots=None, hook=HOOK, args=(), env={}):
+        cmd = [sys.executable, "-B", hook, *args]
         for r in [self.root] if roots is None else roots:
             cmd += ["--root", r]
-        r = subprocess.run(cmd, env=self.env, capture_output=True, text=True, input=json.dumps(
+        r = subprocess.run(cmd, env={**self.env, **env}, capture_output=True, text=True, input=json.dumps(
             {"session_id": "s", "transcript_path": self.transcript, "cwd": self.root,
              "stop_hook_active": active}))
         self.assertEqual(r.returncode, 0)
@@ -158,6 +158,10 @@ class Basics(HookCase):
     def test_garbage_input(self):
         r = subprocess.run([sys.executable, "-B", HOOK], input="{oops", capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+    def test_wrong_arguments_never_block(self):
+        r = subprocess.run([sys.executable, "-B", HOOK, "--root"], input="{}", capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
 
     def test_state_from_the_old_version(self):
         os.makedirs(os.path.join(self.state, "making-of-hook"))
@@ -447,6 +451,99 @@ class Git(HookCase):
         open(self.transcript, "w").close()
         self.bash("git checkout -q main", "one")
         self.quiet()
+
+
+class Plugin(HookCase):
+    """The way hooks/hooks.json runs it: --plugin, and folders from the environment."""
+
+    def setUp(self):
+        super().setUp()
+        # Without folders the hook leaves temp folders alone, and these tests live in one.
+        with open(HOOK) as f:
+            source = f.read()
+        line = next(ln for ln in source.split("\n") if ln.startswith("TEMP = "))
+        self.hook = os.path.join(self.base, "hook.py")
+        with open(self.hook, "w") as f:
+            f.write(source.replace(line, "TEMP = ()"))
+        self.config = os.path.join(self.base, "config")
+        os.makedirs(self.config)
+        os.remove(self.path("MAKING-OF.md"))
+        os.remove(self.path("two/making-of.md"))
+        time.sleep(GAP)
+
+    def plugin(self, folders=None):
+        env = {"CLAUDE_CONFIG_DIR": self.config}
+        if folders is not None:
+            env["CLAUDE_PLUGIN_OPTION_FOLDERS"] = folders
+        return dict(roots=[], hook=self.hook, args=["--plugin"], env=env)
+
+    def settings(self, command):
+        with open(os.path.join(self.config, "settings.json"), "w") as f:
+            json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}}, f)
+
+    def test_only_projects_that_have_a_making_of(self):
+        self.edit("two/b.txt")
+        self.bash("echo new > two/b.txt; rm -f two/b.txt")
+        self.quiet(**self.plugin())
+        self.edit("one/a.txt")
+        self.blocked("one", **self.plugin())
+
+    def test_script_in_a_project_that_has_one(self):
+        self.bash("echo new > a.txt", "one")
+        self.blocked("one", **self.plugin())
+
+    def test_folders_option_asks_for_a_new_file(self):
+        self.edit("two/b.txt")
+        self.blocked("two", **self.plugin("/nowhere," + self.root))
+
+    def test_other_folders(self):
+        self.edit("one/a.txt")
+        self.quiet(**self.plugin("/nowhere"))
+
+    def test_stays_out_where_the_settings_hook_works(self):
+        self.edit("one/a.txt")
+        self.settings(f'python3 "{HOOK}" --root "{self.root}"')
+        self.quiet(**self.plugin())
+        self.settings(f'python3 "{HOOK}"')
+        self.quiet(**self.plugin())
+
+    def test_works_where_the_settings_hook_does_not(self):
+        self.edit("one/a.txt")
+        self.settings(f'python3 "{HOOK}" --root "{self.base}/elsewhere"')
+        self.blocked("one", **self.plugin())
+
+    def test_files_outside_the_settings_hooks_folder(self):
+        # The session starts where the settings hook works, and edits something elsewhere too.
+        self.settings(f'python3 "{HOOK}" --root "{self.path("two")}"')
+        self.edit("one/a.txt")
+        self.edit("two/b.txt")
+        self.blocked("one", **self.plugin())
+
+    def test_the_two_hooks_keep_separate_notes(self):
+        self.settings(f'python3 "{HOOK}" --root "{self.path("two")}"')
+        self.bash("echo new > one/a.txt")
+        self.quiet(roots=[self.path("two")])
+        self.blocked("one", **self.plugin())
+
+    def test_other_commands_that_mention_the_script(self):
+        self.edit("one/a.txt")
+        self.settings(f'echo "{HOOK}" --root')
+        self.blocked("one", **self.plugin())
+
+    def test_a_folder_called_making_of_is_not_a_file(self):
+        os.makedirs(self.path("two/MAKING-OF.md"))
+        self.edit("two/b.txt")
+        self.quiet(**self.plugin())
+
+    def test_making_of_only_in_a_worktree(self):
+        self.put("two/.claude/worktrees/w/MAKING-OF.md")
+        self.edit("two/.claude/worktrees/w/b.txt")
+        self.blocked("two", **self.plugin())
+
+    def test_takes_over_from_a_settings_hook_whose_file_is_gone(self):
+        self.edit("one/a.txt")
+        self.settings('python3 "/gone/making-of-stop.py"')
+        self.blocked("one", **self.plugin())
 
 
 if __name__ == "__main__":

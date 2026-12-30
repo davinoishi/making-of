@@ -253,3 +253,51 @@ stranger, secret guard. Nothing committed.
 **Licence and push, same evening.** Davin chose MIT and approved the push and merge. `LICENSE`
 added, with a line in the README. This closes "licence" and "nothing committed" above; the
 plugin, the README for a stranger and the secret guard are still open.
+
+## Session 7 — 29 Dec 2026: the kit becomes a plugin, and a README for strangers (T-104)
+
+The 13 Nov brief no longer exists, so this and what follows go by the task's one-line list.
+
+**Decided:**
+- **This repo is the plugin and its own marketplace** (`"source": "./"`): two commands to install.
+- **By default the plugin checks only projects that already have a `MAKING-OF.md`.** The
+  hook's old default, everywhere, would have interrupted every repository a stranger owns. The
+  `folders` option brings back "every project under here".
+- **`/making-of:start`** puts the rule and the first file in place. Their text moved to
+  `templates/`; the README shows both, and a test fails if the copies differ.
+- **No version number.** With one, users stay on the old copy until somebody remembers to change
+  it. Without one, every push to `main` is a release. `claude plugin validate` warns about it.
+- The plugin leaves folders to a `settings.json` hook that already covers them.
+- The README leads with the problem and the install, not with the pieces.
+
+**Found by trying it.** The plugin docs don't say how a list option reaches a hook. A throwaway
+plugin that printed its environment showed it: one variable, joined with commas
+(`CLAUDE_PLUGIN_OPTION_FOLDERS=/a b/c,~/d`). So a folder with a comma in its path can't be used.
+
+**Tested.** 89 tests. Real sessions with `--plugin-dir`: a project with a making-of was asked
+once and wrote a proper entry; one without was left alone; one under the `folders` option was
+asked; the start skill made both files. Installed from the marketplace on disk into a
+throwaway profile. **Not tested:** installing from GitHub (it isn't pushed), the lessons sweep
+run as a plugin skill, macOS for the new code, Windows.
+
+**Wrong turns.** A Codex review (one pass, 8 findings, all real, all fixed):
+- **WRONG THEORY: the plugin can decide by the session's folder whether the older hook has it
+  covered.** A session that starts in a covered folder and edits a file elsewhere was then
+  checked by neither. It's decided per file now.
+- The two hooks shared one notes file per session, so whichever ran first could hide a change
+  from the other. The per-command cache added in session 6 made it possible.
+- `argparse` ends a program with exit code 2, which `except Exception` doesn't catch and which
+  blocks a Stop. A mistyped option in `settings.json` could have blocked every turn. That
+  was in the hook since October.
+- `--remove`, new today, would have deleted `… making-of-stop.py && say done` whole. Longer
+  commands are now left for the user to edit.
+- The plugin's tests passed with the hook taken out of `hooks.json`. One now runs the command
+  exactly as declared there.
+
+Then 11 planted bugs: 10 caught. The miss was a test of file permissions that used the mode
+temporary files have anyway.
+
+Not done: the secret guard. The README says plainly that nothing checks for secrets yet.
+Nothing committed or pushed.
+
+**Pushed, same evening.** Davin approved the commit and the push to `main`.

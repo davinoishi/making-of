@@ -1,37 +1,71 @@
 # making-of
 
-A `MAKING-OF.md` is the running story of a project: what got decided, what got tested, and
-what turned out to be wrong. This repo is the kit for making Claude Code keep one, every
-session, without being reminded.
+Your README says where a project ended up. Your git log says what changed. Neither says why
+you dropped the first idea, which number turned out to be wrong, or what you already tried
+that didn't work. Six months later you, or Claude, try it again.
 
-Three pieces to write them, from cheapest to strongest:
+A `MAKING-OF.md` is that missing record: what was decided, what was tested, and what turned out
+to be wrong. This kit makes Claude Code keep one, in every session, without being reminded.
 
-1. **A CLAUDE.md block.** The rule. It loads into every session.
-2. **A seed file.** An empty convention gets ignored. A file that already exists, with a
-   shape, gets appended to.
-3. **A Stop hook.** CLAUDE.md is a strong nudge, not a guarantee: a long session can end
-   without the append. The hook makes it mechanical.
+An entry looks like this (from [this repo's own](MAKING-OF.md)):
 
-And two to use them, so the same lesson isn't learned a fourth time:
+> **WRONG THEORY: a Stop hook that echoes a reminder enforces the rule.** It doesn't. A Stop
+> hook's ordinary output is not shown to Claude; only `{"decision": "block", "reason": ...}`
+> reaches the model. The README had recommended the echo since August.
 
-4. **The lessons digest.** A script that collects every lesson, wrong theory and
-   correction from every making-of into one dated file.
-5. **The lessons sweep.** A skill that reviews the digest, finds the lessons learned in
-   three or more places, and stages rule proposals for you to adopt.
+## Install
 
-Use all three of the first group. Running this since August 2026 across a dozen projects showed each one
-alone leaks: the rule sat in three projects' CLAUDE.md files and the other fifteen never
-saw it, and the projects that had it still skipped entries when a session ended on a
-quick fix.
+You need Claude Code and `python3`, on macOS or Linux. It hasn't been tried on Windows. In
+Claude Code:
 
----
+```
+/plugin marketplace add davinoishi/making-of
+/plugin install making-of@making-of
+```
 
-## 1. The CLAUDE.md block
+Then, in a project:
 
-Paste into the project's `CLAUDE.md`. **If you keep many projects under one folder, paste
-it once into that folder's `CLAUDE.md` instead.** Claude Code reads every `CLAUDE.md`
-from the working directory up to the root, so a session started in any sub-folder sees
-it, and you never have to remember to add it to a new project.
+```
+/making-of:start
+```
+
+That adds the rule to the project's `CLAUDE.md` and creates its first `MAKING-OF.md`. Work as
+usual from there.
+
+**What you'll notice.** When a turn changed files and wrote no entry, Claude is stopped once
+and asked for it. It writes the entry, or says in one line why none is needed ("No making-of
+entry: fixed a typo"). It's asked again only if more files change.
+
+**Which projects it checks.** Only those that already have a `MAKING-OF.md`; your other
+repositories are left alone. To require one in every project under a folder, name the folder in
+the plugin's option: `/plugin configure making-of@making-of`.
+
+**What it runs.** One Python script at the end of each turn. It reads the session's transcript
+and the change times of files in your projects, and asks git which files are modified. It
+uses the standard library only, makes no network calls, and keeps a small note per session in
+your temp folder. If the script fails, your session
+carries on.
+
+**Private by default? No.** A making-of is a file in your repository. If the repository is
+public, so is the file. The rule tells Claude to keep secrets out of it, but nothing checks.
+
+## What's in the kit
+
+| Piece | What it does |
+|---|---|
+| [The rule](templates/rule.md) | A `CLAUDE.md` section: when to write an entry, and what a good one holds |
+| [The first file](templates/seed.md) | A header to start from. An empty convention gets ignored; a file with a shape gets added to |
+| [The Stop hook](hooks/making-of-stop.py) | Asks for the entry when a session forgot it |
+| `/making-of:start` | Puts the first two in place |
+| `/making-of:lessons-sweep` | Reads all your making-ofs together, finds lessons learned three times or more, and proposes rules |
+
+The rule alone isn't enough: a long session can end without the entry. The hook alone isn't
+either: it can ask for an entry but not say what makes one good.
+
+## The rule
+
+If you keep many projects under one folder, put this once in that folder's `CLAUDE.md`. Claude
+Code reads every `CLAUDE.md` from the working folder up, so new projects get it too.
 
 ```markdown
 ## MAKING-OF.md
@@ -57,7 +91,7 @@ project: what got decided, what got tested, and what turned out to be wrong.
 - **Never put secrets in it.** Making-ofs are source material for public write-ups.
 ```
 
-## 2. The seed file
+## The first file
 
 ```markdown
 # Making of <project>
@@ -74,60 +108,14 @@ remembers why it went the way it did.
 ## Session 1 — <date>: <what happened>
 ```
 
-### Two shapes that work
+Two shapes work. Pick one per project and keep it.
 
-- **Sessions** (`## Session N — <date>: <title>`). The default. One entry per working
-  session. Good for apps and infrastructure.
-- **Acts** (`## Act N — <title> (<date>)`, each ending in a `> **The lesson:**` line).
-  For projects whose making-of is source material for a video or article. An act is a
-  story with a turn in it, so one session can produce one act, several, or add to the
-  last one. The bar for an act: *would someone competent have believed the wrong thing
-  here?*
+- **Sessions** (`## Session N — <date>: <title>`), one entry per working session. The default.
+- **Acts** (`## Act N — <title> (<date>)`, each ending in a `> **The lesson:**` line), for
+  projects that will become an article or a video. An act is a story with a turn in it. The
+  bar: *would someone competent have believed the wrong thing here?*
 
-Pick one per project and keep it. A project that already has a shape keeps its shape.
-
-## 3. The Stop hook
-
-[`hooks/making-of-stop.py`](hooks/making-of-stop.py). At the end of each turn it reads the
-session transcript. If a project's files were changed after the session's last write to
-that project's `MAKING-OF.md`, it blocks the stop once, names the projects, and tells
-Claude to append an entry, or to say in one line why none is needed. It blocks again only
-if more changes follow, and it never fails a session: any error exits 0.
-
-**Install it with one command** (keeps your existing settings, backs the file up first,
-and does nothing if the hook is already there):
-
-```bash
-python3 hooks/install-hook.py --root ~/path/to/projects
-```
-
-**Moved this folder?** Run the same command again from its new place. Until then the hook's
-file can't be found and nothing is checked; Claude Code only reports a hook error. The
-installer repairs the path and keeps your `--root` folders.
-
-It goes in `~/.claude/settings.json`, at user level, so it covers sessions started in any
-sub-folder; project settings files are not read from parent folders. By hand, the entry is:
-
-```json
-{
-  "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ~/path/to/making-of/hooks/making-of-stop.py --root ~/path/to/projects",
-            "timeout": 10
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-Merge it into any `hooks` you already have rather than replacing them. `--root` limits it
-to changes under one folder; repeat it for several, or leave it off to apply everywhere.
+## How the hook decides
 
 **Whose change it is.** A file belongs to the nearest folder above it that has a
 `MAKING-OF.md`, and an entry clears that project only. Files in a git worktree under
@@ -153,21 +141,7 @@ generated folders (`node_modules`, `dist`, `build`, caches); `.claude/` and `.gi
 ended, or by a script that writes to a project its command doesn't name. If two sessions
 work in one project at the same moment, one can be asked about the other's change.
 
-**Why not just echo a reminder?** The first version of this README suggested a Stop hook
-that echoes a reminder. That does nothing: a Stop hook's ordinary output is never shown to
-Claude. Only `{"decision": "block", "reason": "..."}` reaches the model, which is why this
-hook blocks.
-
-Test it without a session:
-
-```bash
-echo '{"session_id":"t","transcript_path":"/path/to/a/transcript.jsonl","stop_hook_active":false}' | python3 hooks/making-of-stop.py --root ~/path/to/projects
-```
-
-Run its tests with `python3 -B -m unittest discover -s tests`. To see an error the hook would
-otherwise swallow, set `MAKING_OF_DEBUG=1`.
-
-## 4. Reading them back: the lessons digest
+## Reading them back
 
 A dozen making-ofs hold the same lesson learned three times, and nobody reads them side by
 side. [`lessons_digest.py`](lessons_digest.py) does: it walks a folder for every
@@ -189,37 +163,43 @@ python3 -I lessons_digest.py ~/path/to/projects --out-dir ~/path/to/learnings
   for each, the making-of passages that mention it. `--rules CLAUDE.md` (repeatable) adds
   whether a rule file already covers it.
 - Standard library only, no network, no model. Same files in, same digest out. Deciding
-  which lessons become rules is section 5.
+  which lessons become rules is the sweep's job.
 
-## 5. Closing the loop: the lessons sweep
+### The lessons sweep
 
-[`skills/lessons-sweep/SKILL.md`](skills/lessons-sweep/SKILL.md) turns a digest into rule
-changes, in three stages:
+`/making-of:lessons-sweep` turns a digest into rules, in three steps:
 
-1. **Collect.** Runs the digest. Optionally re-counts error strings from a session
-   transcript search, because the failures that recur most (an unquoted glob, a sandbox
-   refusal) are the ones nobody writes up.
-2. **Review.** Clusters lessons that say the same thing, and proposes a rule only for one
-   learned independently in **three or more projects or sessions** that no rule file
-   already covers. At most four per sweep. Each proposal comes with its exact text and
-   target file, written to a dated report in your learnings folder.
-3. **Adopt.** Nothing changes until you name the proposals you want. They're applied
-   verbatim, checked by script, and recorded in the report. Rules adopted at earlier
-   sweeps are checked too: if a rule's error count hasn't fallen, the next sweep proposes
-   a hook instead of more words.
+1. **Collect.** It runs the digest.
+2. **Review.** It groups lessons that say the same thing, and proposes a rule only for one
+   learned separately in three or more projects or sessions that no rule covers yet. At most
+   four at a time, each with its exact text and target file.
+3. **Adopt.** Nothing changes until you name the ones you want.
 
-Install it as a user-level skill:
+Give it your projects folder, a folder for the reports and your rule files. Keep the reports
+folder out of public repositories, because digests quote your making-ofs. Every two weeks is a
+good rhythm.
+
+## Without the plugin
+
+Clone this repository, paste the rule and the first file yourself, and add the hook to
+`~/.claude/settings.json` (or the one in `CLAUDE_CONFIG_DIR`) with:
 
 ```bash
-cp -R skills/lessons-sweep ~/.claude/skills/lessons-sweep
+python3 hooks/install-hook.py --root ~/path/to/projects
 ```
 
-Then ask Claude to "run the lessons sweep", giving the projects folder, a learnings folder
-(**not** inside a public repo: digests quote your making-ofs), your rule files and this
-checkout's path. Every two weeks is a good cadence; as a scheduled task that only fires
-weekly, have it stop unless the last digest is at least 13 days old.
+It keeps your other settings and backs the file up first. `--root` limits the hook to one
+folder; repeat it for several, or leave it out to check everything. If you move the clone, run
+the command again from its new place: until then nothing is checked. `--remove` takes the hook
+out. For the sweep, copy `skills/lessons-sweep` to `~/.claude/skills/`.
+
+If you install the plugin as well, it leaves the folders this hook covers to it, so you
+aren't asked twice.
 
 ## Lessons from running it
+
+The convention has been in daily use since August 2026, the hook since October, across more
+than 40 making-ofs.
 
 - **One rule in the parent folder beats a copy in each project.** Copies drift: the three
   per-project copies here had already diverged, and new projects never got one.
@@ -232,12 +212,16 @@ weekly, have it stop unless the last digest is at least 13 days old.
   build or render runs elsewhere from a brief, the session that reviews the result writes
   the entry.
 
-## The one-line version
+## Working on the kit
 
-For a kickoff prompt, if someone won't set up CLAUDE.md: "Create a MAKING-OF.md and append
-a dated session entry to it at the end of every session. Record the wrong turns and
-disproved theories with receipts, not just the final answer, and never rewrite earlier
-entries."
+```bash
+python3 -B -m unittest discover -s tests   # needs git and bash
+claude plugin validate .
+claude --plugin-dir .                      # try it in one session
+```
+
+The hook keeps quiet about its own errors. Set `MAKING_OF_DEBUG=1` to see them. The plugin has
+no version number on purpose: every push to `main` is a release.
 
 ## Licence
 

@@ -1,0 +1,12 @@
+{
+  "name": "making-of",
+  "description": "The making-of kit for Claude Code",
+  "owner": { "name": "Davin Oishi" },
+  "plugins": [
+    {
+      "name": "making-of",
+      "source": "./",
+      "description": "Makes Claude Code keep a MAKING-OF.md in each project, with a Stop hook that asks for the entry."
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "description": "Asks for a MAKING-OF.md entry when a turn ends with unrecorded changes",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/making-of-stop.py\" --plugin",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

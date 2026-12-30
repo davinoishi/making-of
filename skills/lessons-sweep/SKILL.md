@@ -22,7 +22,7 @@ Ask for any you don't know. Don't guess them from folder names.
 | Root | Folder that holds the projects and their making-ofs | `~/projects` |
 | Learnings folder | Where digests and reports go. **Never a public repo**: digests quote private making-ofs | `~/projects/learnings` |
 | Rule files | Files every session reads, where adopted rules land | `~/projects/CLAUDE.md`, `~/projects/TOOLS.md` |
-| Digest script | `lessons_digest.py` from the making-of kit | `<kit checkout>/lessons_digest.py` |
+| Digest script | `lessons_digest.py` from the making-of kit | `${CLAUDE_PLUGIN_ROOT}/lessons_digest.py`; without the plugin, `<kit checkout>/lessons_digest.py` |
 
 Use absolute paths in every command. Quote glob patterns (`--include='*.md'`); unquoted,
 zsh fails the whole line with `no matches found`.

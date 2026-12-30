@@ -1,0 +1,18 @@
+{
+  "name": "making-of",
+  "displayName": "Making-of",
+  "description": "Makes Claude Code keep a MAKING-OF.md in each project: what was decided, what was tested, and what turned out to be wrong. A Stop hook asks for an entry when a session changed files and wrote none.",
+  "author": { "name": "Davin Oishi", "url": "https://github.com/davinoishi" },
+  "homepage": "https://github.com/davinoishi/making-of",
+  "repository": "https://github.com/davinoishi/making-of",
+  "license": "MIT",
+  "keywords": ["documentation", "decisions", "lessons", "hooks"],
+  "userConfig": {
+    "folders": {
+      "type": "string",
+      "multiple": true,
+      "title": "Folders where every project needs a making-of",
+      "description": "Leave empty to check only projects that already have a MAKING-OF.md. Full paths, or starting with ~. No commas in a path."
+    }
+  }
+}

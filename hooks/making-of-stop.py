@@ -12,7 +12,9 @@ Usage in settings.json (user level, so it covers sessions started in any sub-fol
         "command": "python3 /path/to/making-of-stop.py --root ~/path/to/projects"}]}]}
 
 --root limits it to changes under one folder; repeat it for several. Without --root it
-applies everywhere. It never fails a session: any error exits 0.
+applies everywhere. --plugin is how the making-of plugin runs it: the folders come from the
+plugin's option, and with none set it checks only projects that already have a MAKING-OF.md.
+It never fails a session: any error exits 0.
 
 How it decides
 - A file's project is the nearest folder above it that holds a MAKING-OF.md. A git worktree
@@ -105,12 +107,19 @@ def is_making_of(path):
 class Projects:
     """Maps files to projects. A project is named by its folder in the main checkout."""
 
-    def __init__(self, roots):
+    def __init__(self, roots, existing_only=False, elsewhere=()):
         self.roots = roots
+        self.elsewhere = elsewhere          # folders that another making-of hook looks after
+        self.existing_only = existing_only  # leave projects without a making-of alone
         self.cache = {}
 
     def covers(self, path):
         """Is this file one the hook watches?"""
+        if not self.in_scope(path) or any(within(path, r) for r in self.elsewhere):
+            return False
+        return not self.existing_only or any(map(self.has_making_of, self.find(path)))
+
+    def in_scope(self, path):
         if self.roots:
             root = next((r for r in self.roots if within(path, r)), None)
             if root is None:
@@ -123,7 +132,8 @@ class Projects:
     def has_making_of(self, folder):
         if folder not in self.cache:
             try:
-                self.cache[folder] = any(is_making_of(n) for n in os.listdir(folder))
+                self.cache[folder] = any(is_making_of(n) and os.path.isfile(os.path.join(folder, n))
+                                         for n in os.listdir(folder))
             except OSError:
                 self.cache[folder] = False
         return self.cache[folder]
@@ -278,7 +288,7 @@ class Session:
                     entries = list(it)
             except OSError:
                 continue
-            if here != folder and any(is_making_of(e.name) for e in entries):
+            if here != folder and any(is_making_of(e.name) and e.is_file() for e in entries):
                 continue
             for n, e in enumerate(entries):
                 if n % 1000 == 999 and time.monotonic() > self.deadline:
@@ -446,12 +456,59 @@ def unrecorded(events):
     return pending
 
 
+def parse_command(command):
+    """(script, --root folders, is that all it does) if a settings command runs this hook, else None."""
+    try:
+        words = shlex.split(command)
+    except (ValueError, AttributeError, TypeError):
+        return None
+    at = 1 if words and os.path.basename(words[0]).startswith("python") else 0
+    while at and at < len(words) and words[at].startswith("-"):
+        at += 1  # python's own options
+    if at >= len(words) or os.path.basename(words[at]) != "making-of-stop.py":
+        return None
+    script, rest, roots = os.path.expanduser(words[at]), words[at + 1:], []
+    while rest:
+        if rest[0] == "--root" and len(rest) > 1:
+            roots.append(rest[1])
+            rest = rest[2:]
+        elif rest[0].startswith("--root="):
+            roots.append(rest[0][len("--root="):])
+            rest = rest[1:]
+        else:
+            return script, roots, False
+    return script, roots, True
+
+
+def settings_file():
+    return os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"),
+                        "settings.json")
+
+
+def settings_hook_folders():
+    """Folders a making-of hook in the user's settings.json looks after; "/" when it has no --root."""
+    try:
+        with open(settings_file(), encoding="utf-8") as f:
+            groups = json.load(f)["hooks"]["Stop"]
+        found = [parse_command(h.get("command")) for g in groups for h in g["hooks"]]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+    return [real(r) for hook in found if hook and os.path.exists(hook[0]) for r in hook[1] or ["/"]]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", action="append", default=[])
+    ap.add_argument("--plugin", action="store_true")
     args = ap.parse_args()
 
     data = json.load(sys.stdin)
+    elsewhere = []
+    if args.plugin:
+        elsewhere = settings_hook_folders()
+        # Claude Code joins the values of a list option with commas.
+        folders = os.environ.get("CLAUDE_PLUGIN_OPTION_FOLDERS", "").split(",")
+        args.root += [f.strip() for f in folders if f.strip()]
     if data.get("stop_hook_active"):
         return  # we already blocked once this turn; let it finish
     transcript = data.get("transcript_path")
@@ -460,7 +517,8 @@ def main():
 
     folder = os.path.join(tempfile.gettempdir(), "making-of-hook")
     os.makedirs(folder, exist_ok=True)
-    state_file = os.path.join(folder, re.sub(r"[^\w-]", "_", data.get("session_id", "x")))
+    state_file = os.path.join(folder, re.sub(r"[^\w-]", "_", data.get("session_id", "x"))
+                              + (".plugin" if args.plugin else ""))
     try:
         with open(state_file, encoding="utf-8") as f:
             state = json.load(f)
@@ -469,7 +527,7 @@ def main():
     if not isinstance(state, dict):
         state = {}  # written by an earlier version
 
-    session = Session(Projects([real(r) for r in args.root]), state)
+    session = Session(Projects([real(r) for r in args.root], args.plugin and not args.root, elsewhere), state)
     for call, name, inp, cwd, start, end, failed in calls(transcript):
         try:
             cwd = real(cwd or data.get("cwd") or os.getcwd())
@@ -499,7 +557,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:  # a broken reminder must never break a session
+    except (Exception, SystemExit):  # a broken reminder must never break a session
         if DEBUG:
             raise
     sys.exit(0)
