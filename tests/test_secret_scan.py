@@ -122,6 +122,18 @@ class Scan(unittest.TestCase):
             self.assertIn(b"\n-----END PRIVATE KEY-----", data)
             self.assertNotEqual(subprocess.run(tool, capture_output=True).returncode, 0)
 
+    def test_names_with_control_characters(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "a\n\x1b[31m.md")
+            tool = [sys.executable, "-B", os.path.join(HOOKS, "secret_scan.py")]
+            with open(path, "w") as f:
+                f.write("ghp_" + key(36))
+            for args in ([path], ["--redact", path], [path + "x"]):
+                r = subprocess.run(tool + args, capture_output=True, text=True)
+                out = r.stdout + r.stderr
+                self.assertIn("a??[31m.md", out)
+                self.assertNotIn("\x1b", out)
+
     def test_command_line(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "a.md")

@@ -350,3 +350,43 @@ Live on ai-workers. Not committed or pushed.
 `claude plugin update` alone answered "already at the latest version (278b95cd107a)", which was
 wrong. After `claude plugin marketplace update making-of` the same command moved it to
 `d4b3c67cf26a`, equal to the repo. The README now gives both commands, pushed on Davin's go-ahead.
+
+## Session 9 — 30 Dec 2026: three security problems a scan sent us looking for (T-413)
+
+A SkillSpector scan of the public repo (v2.12.0, commit `4490094`) said 100, critical, do not
+install. All 38 findings were false alarms: most were `rm` and `os.environ` in the tests. The
+hooks folder scored 9, safe. Reading the code by hand for the scan's report found three real
+problems that the scanner missed, and that three Codex reviews had missed too. Each was
+reproduced before it was fixed:
+
+1. **Notes in a shared, fixed folder** (`<temp>/making-of-hook`). On a machine with several users
+   the first one owns it, and everyone else's hook stopped with no message.
+2. **A link planted in that folder** made the hook write its notes over the file it pointed to.
+3. **File names went into the message as they were.** A name with line breaks could put its own
+   lines in front of Claude.
+
+**Decided:** the notes live in the plugin's data folder, or in `making-of-hook` in the Claude config
+folder for the settings hook; only the user can read them; they're written to a new file and moved
+into place. If they can't be saved, the user sees "The making-of check is off" with the reason, on
+turns where there was something to ask. Names in messages stay on one line, with control and
+invisible characters replaced, and are cut at 400 characters.
+
+**Tested.** 122 tests; 8 of the first 9 new ones failed on the old code. 18 planted bugs, all
+caught. In real sessions the plugin wrote its notes to its own folder (0700, file 0600), and the
+"check is off" message reached the user when that folder couldn't be made. **Not tested:** a machine
+with two real users (simulated with a folder that couldn't be written), macOS.
+
+**Wrong turns.**
+- **The first fix was more dangerous than the problem.** Notes no longer sit in a temp folder that
+  gets emptied, so the hook now clears them after 30 days. The first version deleted every old
+  file in the folder, and followed a link to do it. A Codex review (one pass, 6 findings, all
+  fixed) caught it. It now deletes only files named like its own notes.
+- That cleanup could also fail after the notes were saved, and the hook then kept quiet about a
+  secret it had already marked as reported.
+- The first test for the planted link used a file name that the old code never wrote to, so it
+  passed on the broken version. It now plants the names both versions use.
+
+Sessions open during the change may be asked once more: their old notes weren't carried over,
+because they came from the folder that couldn't be trusted. Live on ai-workers. Not pushed.
+
+**Pushed, same day,** on Davin's go-ahead.

@@ -66,6 +66,8 @@ DEBUG = bool(os.environ.get("MAKING_OF_DEBUG"))  # show errors instead of stayin
 LONGEST = 4096      # characters in a path
 SLACK = 0.05        # seconds; file clocks run a little behind
 WALK_SECONDS = 5.0  # of the hook's 10-second limit
+NOTE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\.plugin)?\.json|new-\w+\.tmp")
+KEEP_DAYS = 30      # notes about sessions older than this are deleted
 TRIES = 2           # times to look again for a command whose search ran out of time
 
 REASON = (
@@ -83,7 +85,7 @@ SECRET_REASON = (
     "MAKING-OF secret check: these lines look like they hold a password or key:\n{lines}\n"
     "A making-of often ends up public. Unless you already know that a line is harmless, take the "
     "value out without opening the file, so it isn't copied into this conversation:\n"
-    "python3 \"{tool}\" --redact FILE LINE\n"
+    "python3 {tool} --redact FILE LINE\n"
     "(This is the one exception to never editing an entry.) Then check whether it was already "
     "committed or pushed, and tell the user what kind of secret it was so they can replace it. "
     "If a line is harmless, say so; adding <!-- not-a-secret --> to it stops the question in "
@@ -110,6 +112,13 @@ def without_heredocs(text):
         kept.append(HEREDOC.sub("", line))
         waiting = [m[2] for m in HEREDOC.finditer(line)]
     return "\n".join(kept).replace("\\\n", " ")
+
+
+def shown(path):
+    """A path for the message to Claude. Whoever named the file chose this text, so it stays on
+    one line, without control or invisible characters, and at a sane length."""
+    text = "".join(c if c.isprintable() else "?" for c in path)
+    return text if len(text) <= 400 else f"{text[:200]}[...]{text[-190:]}"
 
 
 def generated(path):
@@ -518,8 +527,42 @@ def secrets(session, told):
             key = f"{path} {kind} " + hashlib.sha256(value.encode()).hexdigest()[:4]
             if key not in told:
                 told.append(key)
-                lines.append(f"{path}, line {number}: {kind}")
+                lines.append(f"{shown(path)}, line {number}: {kind}")
     return lines
+
+
+def notes_folder(plugin):
+    """Where to remember what was already asked: the user's own folder, not the shared temp one."""
+    data = os.environ.get("CLAUDE_PLUGIN_DATA") if plugin else None
+    return os.path.join(data or os.path.dirname(settings_file()), "making-of-hook")
+
+
+def save_notes(path, notes):
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd, new = tempfile.mkstemp(dir=folder, prefix="new-", suffix=".tmp")  # private, and never through a link
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(notes, f)
+        os.replace(new, path)
+    except BaseException:
+        os.unlink(new)
+        raise
+    try:
+        clear_old_notes(folder)
+    except OSError:
+        pass  # the notes are saved, and that's what counts
+
+
+def clear_old_notes(folder):
+    """Delete this hook's own notes about sessions long gone, and nothing else."""
+    if os.path.islink(folder):
+        return
+    old = time.time() - KEEP_DAYS * 86400
+    with os.scandir(folder) as entries:
+        for e in entries:
+            if NOTE.fullmatch(e.name) and e.is_file(follow_symlinks=False) and e.stat().st_mtime < old:
+                os.unlink(e.path)
 
 
 def settings_file():
@@ -555,13 +598,13 @@ def main():
     if not transcript or not os.path.exists(transcript):
         return
 
-    folder = os.path.join(tempfile.gettempdir(), "making-of-hook")
-    os.makedirs(folder, exist_ok=True)
-    state_file = os.path.join(folder, re.sub(r"[^\w-]", "_", data.get("session_id", "x"))
-                              + (".plugin" if args.plugin else ""))
+    state_file = os.path.join(notes_folder(args.plugin), re.sub(
+        r"[^\w-]", "_", data.get("session_id", "x")) + (".plugin" if args.plugin else "") + ".json")
     try:
-        with open(state_file, encoding="utf-8") as f:
-            state = json.load(f)
+        state = {}
+        if os.path.isfile(state_file):  # not a pipe, which would hang
+            with open(state_file, encoding="utf-8") as f:
+                state = json.load(f)
     except (OSError, ValueError):
         state = {}
     if not isinstance(state, dict):
@@ -594,16 +637,22 @@ def main():
     except Exception:  # the other check still counts
         if DEBUG:
             raise
-    with open(f"{state_file}.{os.getpid()}", "w", encoding="utf-8") as f:
-        json.dump({"seen": session.seen, "tries": session.tries, "told": told, "warned": warned}, f)
-    os.replace(f.name, state_file)
+    notes = {"seen": session.seen, "tries": session.tries, "told": told, "warned": warned}
+    try:
+        save_notes(state_file, notes)
+    except OSError as e:
+        # Without notes it would ask the same thing every turn. Tell the user and stay out.
+        if new or leaks:
+            print(json.dumps({"systemMessage": "The making-of check is off: it can't save its notes in "
+                                               f"{shown(os.path.dirname(state_file))} ({e.strerror})."}))
+        return
 
     reasons = []
     if leaks:
         reasons.append(SECRET_REASON.format(
-            lines="\n".join(leaks), tool=os.path.join(HERE, "secret_scan.py")))
+            lines="\n".join(leaks), tool=shlex.quote(shown(os.path.join(HERE, "secret_scan.py")))))
     if new:
-        lines = "\n".join(f"{p}\n  (for example {w})" for p, (_, w) in sorted(new.items()))
+        lines = "\n".join(f"{shown(p)}\n  (for example {shown(w)})" for p, (_, w) in sorted(new.items()))
         reasons.append(REASON.format(projects=lines))
     if reasons:
         print(json.dumps({"decision": "block", "reason": "\n\n".join(reasons)}))

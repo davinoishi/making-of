@@ -36,7 +36,7 @@ class PluginFiles(unittest.TestCase):
                 f.write(json.dumps({"type": "assistant", "cwd": folder, "message": {"content": [
                     {"type": "tool_use", "id": "1", "name": "Edit", "input": {"file_path": folder + "/p/a"}}]}}))
             env = {**os.environ, "CLAUDE_PLUGIN_ROOT": ROOT, "CLAUDE_PLUGIN_OPTION_FOLDERS": folder,
-                   "CLAUDE_CONFIG_DIR": folder, "TMPDIR": folder, "PYTHONDONTWRITEBYTECODE": "1"}
+                   "CLAUDE_CONFIG_DIR": folder, "CLAUDE_PLUGIN_DATA": folder, "TMPDIR": folder, "PYTHONDONTWRITEBYTECODE": "1"}
             out = subprocess.run(["sh", "-c", hooks["command"]], env=env, capture_output=True, text=True,
                                  input=json.dumps({"session_id": "s", "transcript_path": transcript}))
         self.assertEqual(json.loads(out.stdout)["decision"], "block", out.stderr)

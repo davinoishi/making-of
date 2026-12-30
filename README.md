@@ -50,8 +50,8 @@ the plugin's option: `/plugin configure making-of@making-of`.
 
 **What it runs.** One Python script at the end of each turn. It reads the session's transcript
 and the change times of files in your projects, and asks git which files are modified. It
-uses the standard library only, makes no network calls, and keeps a small note per session in
-your temp folder. If the script fails, your session
+uses the standard library only, makes no network calls, and keeps a small note per
+session in a private folder of its own, for 30 days. If the script fails, your session
 carries on.
 
 **Private by default? No.** A making-of is a file in your repository. If the repository is

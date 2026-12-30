@@ -126,22 +126,26 @@ def redact(path, lines):
     return done[::-1]
 
 
+def shown(path):
+    return "".join(c if c.isprintable() else "?" for c in path)
+
+
 def main():
     args = sys.argv[1:]
     if args[:1] == ["--redact"] and len(args) > 1 and all(a.isdigit() for a in args[2:]):
         done = redact(args[1], {int(a) for a in args[2:]})
         for line, kind in done:
-            print(f"{args[1]}:{line}: removed {kind}")
+            print(f"{shown(args[1])}:{line}: removed {kind}")
         sys.exit(0 if done else "Nothing found there, so nothing was changed.")
     if not args or args[0].startswith("-"):
         sys.exit(__doc__)
     count = 0
     for path in args:
         if not os.path.isfile(path):
-            sys.exit(f"Not a file: {path}")
+            sys.exit(f"Not a file: {shown(path)}")
         with open(path, encoding="utf-8", errors="replace") as f:
             for line, kind, _ in scan(f.read()):
-                print(f"{path}:{line}: {kind}")
+                print(f"{shown(path)}:{line}: {kind}")
                 count += 1
     sys.exit(1 if count else 0)
 
